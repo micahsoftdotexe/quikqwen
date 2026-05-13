@@ -92,10 +92,16 @@ quikqwen convert book.epub --model 1.7b-base --voice my_voice.wav
 | `--pause` | `0.75` | Silence between paragraphs (seconds) |
 | `--chapter-pause` | `2.0` | Silence between chapters (seconds) |
 | `--chunk-size` | `250` | Max characters per inference call |
+| `--batch-size` | `8` | Chunks per GPU call (auto sticky-halves on OOM; env `QUIKQWEN_BATCH`) |
 | `--per-chapter` | off | Output one file per chapter |
 | `--scan` | off | Print chapter list and exit |
-| `--resume` | off | Skip already-synthesized chunks |
+| `--resume` | off | Skip already-synthesized chunks (manifest-based) |
+| `--skip-failed` | off | On `--resume`, skip chunks that previously failed instead of retrying |
 | `--gpu` | auto | Force GPU usage |
+
+### Resume semantics
+
+`--resume` keeps a `.tmp/manifest.json` alongside the per-chunk WAVs. On re-run, a chunk is reused only if its WAV exists *and* its text hash + run identity (model, mode, ref audio, ref text, language, normalizer version) match the prior run. Anything else and the chunk is resynthesized; stale WAVs are deleted. WAVs are written atomically (`.partial` → fsync → rename), so an interrupted run never leaves a truncated chunk. Per-chunk failures are recorded as `.fail` sidecars; on resume they are retried by default, or skipped with `--skip-failed`.
 
 ### Environment variables (power-user knobs)
 

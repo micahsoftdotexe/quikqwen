@@ -4,6 +4,11 @@ import re
 import unicodedata
 
 
+# Bumped whenever normalization behavior changes; the resume manifest stores
+# this and invalidates cached WAVs when it differs.
+NORMALIZER_VERSION = 1
+
+
 # Smart quotes and typographic characters
 CHAR_REPLACEMENTS = {
     "‘": "'",   # left single quote

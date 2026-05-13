@@ -1,8 +1,20 @@
 """Command-line interface for quikqwen."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
+
+
+def _default_batch_size() -> int:
+    raw = os.environ.get("QUIKQWEN_BATCH")
+    if raw is None:
+        return 8
+    try:
+        n = int(raw)
+        return n if n >= 1 else 8
+    except ValueError:
+        return 8
 
 
 def parse_chapters(value: str) -> list[int]:
@@ -141,6 +153,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume",
         action="store_true",
         help="Resume from last completed chunk (skip re-synthesis)",
+    )
+    convert_parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=_default_batch_size(),
+        help="Chunks per GPU call (default: 8, or $QUIKQWEN_BATCH). "
+             "On OOM the run sticky-halves down to 1. "
+             "Raise on big VRAM, lower on 8 GB cards with the 1.7B model.",
+    )
+    convert_parser.add_argument(
+        "--skip-failed",
+        action="store_true",
+        help="On --resume, skip chunks that previously failed (have a .fail "
+             "sidecar). Default: retry them, matching pre-batching behavior.",
     )
     convert_parser.add_argument(
         "--gpu",

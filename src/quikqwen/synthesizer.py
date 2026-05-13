@@ -6,6 +6,7 @@ need to know which generation method (clone / custom / design) is in play.
 """
 
 import concurrent.futures
+import os
 import sys
 import time
 from pathlib import Path
@@ -13,6 +14,21 @@ from pathlib import Path
 import soundfile as sf
 
 from quikqwen.device import select_attn_impl, select_device
+
+
+class BatchOOMError(RuntimeError):
+    """Raised when a batched generation OOMs. Caller is expected to halve
+    the batch size and requeue the failing batch."""
+
+
+def atomic_write_wav(wav, sample_rate: int, output_path: str) -> None:
+    """Write a WAV via .partial → fsync → os.replace so an interrupted run
+    never leaves a truncated file at output_path."""
+    tmp = f"{output_path}.partial"
+    sf.write(tmp, wav, sample_rate)
+    with open(tmp, "rb+") as fh:
+        os.fsync(fh.fileno())
+    os.replace(tmp, output_path)
 
 
 # Friendly aliases → HF ids. Users can also pass a full HF id directly to --model.
@@ -267,9 +283,18 @@ class QwenSynthesizer:
 
     def _generate(self, text: str):
         """Single generation call — no retry, no timeout. Returns (wavs, sr)."""
+        return self._generate_batch([text])
+
+    def _generate_batch(self, texts: list[str]):
+        """Batched generation call. Returns (wavs_list, sr).
+
+        The Qwen3-TTS wrapper accepts `Union[str, List[str]]` for `text` on
+        all three generate_* methods; internally model.generate() pads and
+        masks the batch.
+        """
         if self._mode == "clone":
             return self._model.generate_voice_clone(
-                text=text,
+                text=texts,
                 language=self.language,
                 ref_audio=self._ref_audio,
                 ref_text=self.ref_text or None,
@@ -277,14 +302,14 @@ class QwenSynthesizer:
             )
         if self._mode == "custom":
             return self._model.generate_custom_voice(
-                text=text,
+                text=texts,
                 language=self.language,
                 speaker=self.qwen_speaker,
                 instruct=self._build_instruct(),
             )
         # design mode
         return self._model.generate_voice_design(
-            text=text,
+            text=texts,
             language=self.language,
             instruct=self._build_instruct(),
         )
@@ -329,9 +354,97 @@ class QwenSynthesizer:
                 time.sleep(2 ** attempt)
                 continue
 
-            sf.write(output_path, wavs[0], sr)
+            atomic_write_wav(wavs[0], int(sr), output_path)
             return output_path, int(sr)
 
         raise RuntimeError(
             f"Failed to synthesize chunk after {max_retries} attempts: {last_error}"
         )
+
+    def synthesize_batch(
+        self,
+        texts: list[str],
+        output_paths: list[str],
+        max_retries: int = 3,
+    ) -> list[tuple[str, int] | RuntimeError]:
+        """Synthesize B chunks in a single GPU call.
+
+        On success, writes each WAV atomically and returns a list of
+        ``(path, sample_rate)`` tuples in input order.
+
+        On OOM, raises ``BatchOOMError`` — the caller is expected to halve
+        the batch size and requeue these chunks.
+
+        On any other batch failure (timeout, exception), demotes the entire
+        batch to per-chunk ``synthesize_chunk`` calls. The returned list then
+        mixes ``(path, sr)`` on per-chunk success and ``RuntimeError`` on
+        per-chunk failure.
+        """
+        import torch
+
+        if len(texts) != len(output_paths):
+            raise ValueError("texts and output_paths must have equal length")
+        if not texts:
+            return []
+
+        max_len = max(len(t) for t in texts)
+        timeout = max(60.0, max_len * 0.6)
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(self._generate_batch, texts)
+                wavs, sr = future.result(timeout=timeout)
+        except torch.cuda.OutOfMemoryError as e:
+            torch.cuda.empty_cache()
+            raise BatchOOMError(str(e)) from e
+        except concurrent.futures.TimeoutError:
+            return self._demote_batch(
+                texts,
+                output_paths,
+                reason=(
+                    f"batch synthesis stalled (>{timeout:.0f}s) — if you're on AMD/ROCm, "
+                    "voice cloning may be hitting QwenLM/Qwen3-TTS#93. "
+                    "Try --qwen-speaker Aiden (or another preset)."
+                ),
+                max_retries=max_retries,
+            )
+        except Exception as e:  # noqa: BLE001
+            return self._demote_batch(
+                texts, output_paths, reason=str(e), max_retries=max_retries
+            )
+
+        # Success path: write each WAV atomically.
+        results: list[tuple[str, int] | RuntimeError] = []
+        sr_int = int(sr)
+        for wav, path in zip(wavs, output_paths):
+            try:
+                atomic_write_wav(wav, sr_int, path)
+                results.append((path, sr_int))
+            except OSError as e:
+                results.append(RuntimeError(f"failed to write {path}: {e}"))
+        return results
+
+    def _demote_batch(
+        self,
+        texts: list[str],
+        output_paths: list[str],
+        *,
+        reason: str,
+        max_retries: int,
+    ) -> list[tuple[str, int] | RuntimeError]:
+        """Fall back to one-at-a-time synthesis after a batch failure.
+
+        This preserves the existing watchdog + AMD hint behavior on a
+        per-chunk basis.
+        """
+        print(
+            f"  Batch failed ({reason}); retrying {len(texts)} chunks individually.",
+            file=sys.stderr,
+        )
+        results: list[tuple[str, int] | RuntimeError] = []
+        for text, path in zip(texts, output_paths):
+            try:
+                results.append(self.synthesize_chunk(text, path, max_retries))
+            except RuntimeError as err:
+                results.append(err)
+        return results
