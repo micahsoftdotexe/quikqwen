@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quikqwen"
+version = "0.1.0"
+description = "Convert ebooks to audiobooks using Qwen 3 TTS voice cloning (CUDA + ROCm)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "qwen-tts>=0.1",
+    "torch>=2.3",
+    "beautifulsoup4>=4.12",
+    "lxml>=4.9",
+    "pysbd>=0.3.4",
+    "soundfile>=0.12",
+    "numpy",
+]
+
+[project.scripts]
+quikqwen = "quikqwen.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
