@@ -6,4 +6,3 @@ dist/
 build/
 output/
 .tmp/
-*.epub

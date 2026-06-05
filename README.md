@@ -153,7 +153,8 @@ Use `--resume` for long books so you can stop and restart without losing progres
 
 - Default voices via the [CSTR VCTK Corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - Qwen3-TTS open-weight models © Qwen team, Alibaba Cloud, released under Apache 2.0.
+- EPUB support uses [EbookLib](https://github.com/aerkalov/ebooklib), which is distributed under AGPL-3.0.
 
 ## License
 
-Apache-2.0 — see `LICENSE`.
+quikqwen is distributed under AGPL-3.0-only — see `LICENSE`.
