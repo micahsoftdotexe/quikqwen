@@ -6,3 +6,6 @@ dist/
 build/
 output/
 .tmp/
+*.wav
+*.mp3
+*.flac
